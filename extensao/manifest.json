@@ -1,0 +1,38 @@
+{
+  "manifest_version": 2,
+  "name": "YouCine Save",
+  "version": "1.0.0",
+  "description": "Remembers where you stopped on YouCine (series, season, episode and minute) and resumes it in one click.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "cliffhanger@local",
+      "strict_min_version": "109.0"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-small.svg",
+    "32": "icons/icon-small.svg",
+    "48": "icons/icon.svg",
+    "96": "icons/icon.svg"
+  },
+  "permissions": ["storage", "tabs", "<all_urls>"],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_action": {
+    "default_title": "YouCine Save",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon-small.svg",
+      "32": "icons/icon-small.svg",
+      "64": "icons/icon.svg"
+    }
+  }
+}

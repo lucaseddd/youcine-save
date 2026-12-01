@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><img class="logo" src="../icons/icon-small.svg" alt="">YouCine Save</div>
+    <div class="head-right">
+      <span id="count" class="muted"></span>
+      <!-- subtitles: white = allowed, faded + slash = auto-off -->
+      <button id="cc" class="cc off">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2.5" y="5" width="19" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/>
+          <path d="M10.4 10.3a2.3 2.3 0 1 0 0 3.4M16.9 10.3a2.3 2.3 0 1 0 0 3.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          <line class="slash" x1="3.5" y1="20.5" x2="20.5" y2="3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <section id="current" class="current" hidden></section>
+
+  <main id="list"></main>
+
+  <div id="empty" class="empty" hidden>
+    <p>Nothing saved yet.</p>
+    <p class="muted">Open a movie or series page and it shows up here automatically.</p>
+  </div>
+
+  <footer id="autoplay" hidden></footer>
+
+  <template id="item-tpl">
+    <article class="item">
+      <div class="bg"></div>
+      <div class="row">
+        <img class="cover" alt="">
+        <div class="info">
+          <div class="label">Continue watching</div>
+          <div class="name"></div>
+          <div class="meta"></div>
+          <div class="prog"><div class="bar"><i></i></div><span></span></div>
+          <div class="when muted"></div>
+        </div>
+        <div class="actions">
+          <button class="icon edit" title="Edit season / episode">✎</button>
+          <button class="icon del" title="Remove">×</button>
+        </div>
+      </div>
+      <div class="editor" hidden>
+        <div class="field">
+          <span>Season</span>
+          <button class="step" data-f="season" data-d="-1">−</button>
+          <input type="number" min="1" data-f="season">
+          <button class="step" data-f="season" data-d="1">+</button>
+        </div>
+        <div class="field">
+          <span>Episode</span>
+          <button class="step" data-f="episode" data-d="-1">−</button>
+          <input type="number" min="1" data-f="episode">
+          <button class="step" data-f="episode" data-d="1">+</button>
+        </div>
+      </div>
+    </article>
+  </template>
+
+  <script src="popup.js"></script>
+</body>
+</html>

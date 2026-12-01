@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Página de teste — Série Fictícia</title>
+<!-- Simula a estrutura do site de streaming para testar a extensão sem depender dele -->
+<style>
+  body { margin:0; background:#14141c; color:#fff; font-family:Arial, sans-serif; }
+  .backdrop { height:420px; background:center/cover no-repeat; }
+  .wrap { display:flex; gap:40px; padding:0 40px; margin-top:-60px; position:relative; }
+  .poster { width:300px; height:450px; object-fit:cover; flex:none; }
+  h1 { font-size:40px; margin:0 0 8px; }
+  .rate { color:#f5a524; }
+  .btn { background:#f5a524; color:#fff; border:0; padding:10px 24px; margin:12px 0; cursor:pointer; }
+  .dropdown { position:relative; display:inline-block; }
+  .dd-toggle { border:1px solid #fff; padding:8px 16px; cursor:pointer; }
+  .dd-menu { display:none; position:absolute; background:#222; min-width:140px; z-index:2; }
+  .dd-menu.open { display:block; }
+  .dd-item { padding:8px 16px; cursor:pointer; }
+  .dd-item:hover { background:#333; }
+  .total { color:#f5a524; font-size:14px; margin:16px 0 8px; }
+  .eps button { background:#333; color:#fff; border:0; width:40px; height:36px; margin:2px; cursor:pointer; }
+  .eps button.on { background:#f5a524; }
+</style>
+</head>
+<body>
+  <div class="poster-container"><div class="backdrop" id="bd"></div></div>
+  <div class="wrap movies-container">
+    <img class="poster" id="poster" alt="Série Fictícia">
+    <div class="movies-info">
+      <h1 id="title" class="movies-name"></h1>
+      <div><span class="rate">7.4</span> | 2021-03-10 Drama / Mistério</div>
+      <button class="btn">Reproduzir</button><br>
+      <div class="dropdown">
+        <div class="dd-toggle" id="toggle"><span id="toggle-text"></span> ▾</div>
+        <div class="dd-menu" id="menu">
+          <div class="dd-item" data-s="1">Temporada 1</div>
+          <div class="dd-item" data-s="2">Temporada 2</div>
+          <div class="dd-item" data-s="3">Temporada 3</div>
+        </div>
+      </div>
+      <div class="total" id="total"></div>
+      <div class="eps" id="eps"></div>
+    </div>
+  </div>
+
+<script>
+  const svg = (w, h, c1, c2, label) => "data:image/svg+xml;utf8," + encodeURIComponent(
+    `<svg xmlns='http://www.w3.org/2000/svg' width='${w}' height='${h}'>
+      <defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>
+        <stop offset='0' stop-color='${c1}'/><stop offset='1' stop-color='${c2}'/></linearGradient></defs>
+      <rect width='100%' height='100%' fill='url(#g)'/>
+      <text x='50%' y='50%' fill='white' font-family='Arial' font-size='${w/9}' font-weight='bold'
+        text-anchor='middle'>${label}</text></svg>`);
+
+  document.getElementById("poster").src = svg(300, 450, "#3b4a6b", "#c56b2d", "SÉRIE");
+  document.getElementById("bd").style.backgroundImage =
+    `url("${svg(1600, 420, "#2a1f3d", "#d98b3a", "SÉRIE FICTÍCIA")}")`;
+
+  const EPS = { 1: 13, 2: 10, 3: 24 };
+  function setSeason(n) {
+    document.getElementById("title").textContent = `Série Fictícia: O Teste Temp.${n}`;
+    document.getElementById("toggle-text").textContent = `Temporada ${n}`;
+    document.getElementById("total").textContent = `Total: ${EPS[n]} episódios`;
+    const eps = document.getElementById("eps");
+    eps.replaceChildren();
+    for (let i = 1; i <= EPS[n]; i++) {
+      const b = document.createElement("button");
+      b.onclick = () => selectEp(i);
+      eps.append(b);
+    }
+    selectEp(1);
+  }
+  // like the site: the selected episode is highlighted and shows ▶ instead of its number
+  function selectEp(n) {
+    [...document.getElementById("eps").children].forEach((b, i) => {
+      b.className = i + 1 === n ? "on" : "";
+      b.textContent = i + 1 === n ? "▶" : i + 1;
+    });
+  }
+  document.getElementById("toggle").onclick = () => document.getElementById("menu").classList.toggle("open");
+  document.querySelectorAll(".dd-item").forEach((it) => it.onclick = () => {
+    setSeason(+it.dataset.s);
+    document.getElementById("menu").classList.remove("open");
+  });
+  setSeason(1);
+</script>
+</body>
+</html>
