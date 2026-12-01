@@ -751,7 +751,7 @@
         .s{color:#8b8f9c}
       </style>
       <div class="t">
-        ${s.cover ? `<img alt="">` : ""}
+        <img alt="">
         <div><div class="k"></div><div class="n"></div><div class="s"></div></div>
       </div>`;
     root.querySelector(".k").textContent = labelFn(s);
@@ -760,6 +760,7 @@
       ? "Movie" + (s.duration ? ` · ${s.duration}` : "")
       : `Season ${s.season} · Episode ${s.episode}`);
     if (s.cover) root.querySelector("img").src = s.cover;
+    else root.querySelector("img").remove();
     overlayParent().appendChild(host);
     if (video) pinToVideo(host, video, "top");
     const el = root.querySelector(".t");
