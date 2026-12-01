@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "YouCine Save",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Remembers where you stopped on YouCine (series, season, episode and minute) and resumes it in one click.",
   "browser_specific_settings": {
     "gecko": {
