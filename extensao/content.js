@@ -12,6 +12,9 @@
 // 5. Resume: when the episode you stopped at starts playing, it jumps to the
 //    saved time. Opening from the popup (#ycs-resume) also selects the episode
 //    and presses Play.
+// 6. Skip opening: one key (S by default) jumps forward, with a length per series and season.
+// 7. Next episode: optionally, N seconds before the end (per series and season; off by default).
+// 8. Jumped 2+ episodes by accident? Warns and offers to go back to where you were.
 
 (() => {
   if (window.__youcineSaveLoaded) return;
@@ -267,6 +270,8 @@
 
   let lastSave = 0;
   let saving = false;
+  let switching = false; // moving to the next episode: the page already shows it, the video doesn't yet
+  let reloading = false;
 
   // Each video belongs to the title whose page it STARTED playing on.
   // If you open another title while it keeps playing, its time still goes to the original title.
@@ -287,7 +292,7 @@
   // Writes what is being watched: season/episode (series) + time, into the video's own title.
   async function saveProgress(reason, video) {
     const v = video || mainVideo();
-    if (!v || !longVideo(v) || saving) return;
+    if (!v || !longVideo(v) || saving || switching || reloading) return;
     // never save before the resume check ran for this video: it would overwrite your spot with 0:00
     if (!settled.has(v)) return;
     const o = owners.get(v) || (!v.paused && bindOwner(v));
@@ -316,22 +321,31 @@
       const all = await getAll();
       const e = all[o.id];
       if (!e) return;
+      const { jumps = {} } = await api.storage.local.get("jumps");
+      let announceJump = false;
       if (e.type === "series") {
         const season = info.season || e.season;
         if (season !== e.season || ep !== e.episode) {
+          // before the old spot is overwritten
+          const change = episodeChange(jumps[o.id], e, season, ep);
+          if (change.jump) jumps[o.id] = change.jump;
+          else delete jumps[o.id];
+          announceJump = change.announce;
           e.season = season;
           e.episode = ep;
           if (info.totalEpisodes) { e.totalEpisodes = info.totalEpisodes; e.totalFor = season; }
         }
         e.url = info.url || e.url;
       }
-      const ended = v.ended || v.currentTime >= v.duration - 30;
+      // closing during what you set as credits counts as finished too
+      const ended = v.ended || v.currentTime >= v.duration - Math.max(30, nextSeconds(o.id, e.season));
       e.progress = {
         season: e.season, episode: e.episode,
         time: Math.floor(v.currentTime), duration: Math.floor(v.duration), done: ended,
       };
       e.updatedAt = Date.now();
-      await api.storage.local.set({ series: all });
+      await api.storage.local.set({ series: all, jumps });
+      if (announceJump) announce(o.id, jumps[o.id], e.name).catch(LOG);
       lastSave = Date.now();
       LOG(`progress (${reason})`, `S${e.season ?? "-"}E${e.episode ?? "-"}`, fmt(v.currentTime), "/", fmt(v.duration));
     } finally {
@@ -350,19 +364,29 @@
     resumedVideos.add(v);
     try {
       const e = (await getAll())[state.info.id];
-      const p = e && e.progress;
-      if (!p || p.done || p.time < 15 || v.currentTime > 10) return;
+      if (!e) return;
+      let p = e.progress, ep = null, season = null;
       if (e.type === "series") {
-        const ep = findEpisode(infoEl() || document.body);
-        const season = detect()?.season ?? state.info.season;
-        if (p.season !== season || (ep && p.episode !== ep)) return; // a different episode is playing
+        ep = findEpisode(infoEl() || document.body);
+        season = detect()?.season ?? state.info.season;
+        const jump = (await api.storage.local.get("jumps")).jumps?.[o.id];
+        if (jump && jump.from.season === season && jump.from.episode === ep) p = jump.from.progress;
       }
+      if (!p || p.done || p.time < 15 || v.currentTime > 10) return;
+      if (e.type === "series" && (p.season !== season || (ep && p.episode !== ep))) return; // a different episode is playing
       v.currentTime = Math.max(0, p.time - 3);
-      toast(() => "Resumed", { ...e, _sub: `from ${fmt(p.time)}` }, v);
+      toast(() => "Resumed", { ...e, _sub: `from ${fmt(p.time)}` }, v, 5000);
       LOG("resumed at", fmt(p.time));
     } finally {
       settled.add(v);
+      saveIfJumped(v, o).catch(LOG);
     }
+  }
+
+  // a jump is worth saving (and warning about) at once, not at the next 15 s save
+  async function saveIfJumped(v, o) {
+    const e = (await getAll())[o.id];
+    if (e?.type === "series" && isBigChange(e, o.info.season || e.season, o.episode)) await saveProgress("episode jump", v);
   }
 
   const hooked = new WeakSet();
@@ -373,9 +397,10 @@
       v.addEventListener("playing", () => { bindOwner(v); maybeSeek(v); });
       v.addEventListener("loadedmetadata", () => { if (!v.paused) { bindOwner(v); maybeSeek(v); } });
       v.addEventListener("pause", () => saveProgress("pause", v).catch(LOG));
-      v.addEventListener("ended", () => { saveProgress("ended", v).catch(LOG); if (fill && fill.box.contains(v)) exitFill(); });
+      v.addEventListener("ended", () => { saveProgress("ended", v).catch(LOG); if (!switching && fill && fill.box.contains(v)) exitFill(); });
+      v.addEventListener("timeupdate", () => checkNext(v));
       // a new video/episode was loaded into the same <video>: it gets a new owner and may resume again
-      v.addEventListener("emptied", () => { resumedVideos.delete(v); settled.delete(v); owners.delete(v); });
+      v.addEventListener("emptied", () => forget(v));
       // the player may add or re-enable subtitle tracks at any time
       if (v.textTracks) {
         v.textTracks.addEventListener("addtrack", applySubtitles);
@@ -383,6 +408,334 @@
       }
     }
     applySubtitles();
+  }
+
+  // ---------- skip opening ----------
+  // One key jumps forward: 30 s, or what the popup set for that series and season.
+  // storage: intro = { [title id]: { [season]: seconds } }, skipKey = { code, label }
+  const SKIP_DEFAULT_S = 30;
+  let skipCode = "KeyS";
+  let intros = {};
+  let lastPill = null;
+
+  api.storage.local.get(["intro", "skipKey"]).then(({ intro, skipKey }) => {
+    intros = intro || {};
+    if (skipKey) skipCode = skipKey.code;
+  });
+  api.storage.onChanged.addListener((c) => {
+    if (c.intro) intros = c.intro.newValue || {};
+    if (c.skipKey) skipCode = c.skipKey.newValue?.code || "KeyS";
+  });
+
+  // writing in a field (search box, comment...): the key is just a letter there
+  const isTyping = (el) => !!el && (el.isContentEditable || el.tagName === "TEXTAREA" || el.tagName === "SELECT" ||
+    (el.tagName === "INPUT" && !/^(range|checkbox|radio|button)$/.test(el.type)));
+
+  function skipOpening(v) {
+    const info = (owners.get(v) || state)?.info;
+    const secs = (info && intros[info.id]?.[info.season]) || SKIP_DEFAULT_S;
+    v.currentTime = Math.min(v.currentTime + secs, v.duration - 1);
+    pill(`Skipped ${fmt(secs)}`, v);
+    LOG("skipped", secs, "s");
+  }
+
+  // on window, in the capture phase: runs before the player's own shortcuts
+  window.addEventListener("keydown", (ev) => {
+    if (ev.code !== skipCode || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+    if (isTyping(ev.composedPath()[0]) || !onYouCine()) return;
+    const v = mainVideo();
+    if (!v) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    if (!ev.repeat) skipOpening(v); // holding the key must not run through the episode
+  }, true);
+
+  // small message at the top of the video
+  function pill(message, v, ms = 1500) {
+    lastPill?.remove();
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;z-index:2147483647;pointer-events:none;";
+    const root = host.attachShadow({ mode: "closed" });
+    root.innerHTML = `
+      <style>
+        div{background:rgba(21,22,28,.92);color:#eceef2;border:1px solid #262833;border-radius:999px;
+          padding:8px 16px;font:600 13px system-ui,-apple-system,Segoe UI,sans-serif;white-space:nowrap}
+      </style>
+      <div></div>`;
+    root.querySelector("div").textContent = message;
+    overlayParent().appendChild(host);
+    pinToVideo(host, v, "top");
+    setTimeout(() => host.remove(), ms);
+    lastPill = host;
+  }
+
+  // ---------- accidental jumps ----------
+  // storage: jumps = { [title id]: { from: {season, episode, progress, url}, to: {season, episode}, open } }
+  // "open" = still asking. The question stays in the popup until you choose, or until you watch the
+  // new episode and move on. Hopping around right after a jump doesn't ask again.
+  const WATCHED_S = 60;     // the spot you leave must have been really watched
+  const SETTLED_S = 3 * 60; // after this long in the new episode, the next jump is a new one
+
+  const watched = (p, seconds) => !!p && (p.done || p.time >= seconds);
+  const progressHere = (e) => {
+    const p = e.progress;
+    return p && p.season === e.season && p.episode === e.episode ? p : null;
+  };
+
+  // 2+ episodes either way, or another season (except finishing one and starting the next)
+  function isBigChange(e, season, episode) {
+    if (season === e.season) return Math.abs(episode - e.episode) >= 2;
+    const total = e.totalEpisodes && (e.totalFor ?? e.season) === e.season ? e.totalEpisodes : null;
+    const nextSeason = season === e.season + 1 && episode === 1 && (!total || e.episode >= total || !!progressHere(e)?.done);
+    return !nextSeason;
+  }
+
+  // what a change from e's spot to (season, episode) means for the saved question
+  function episodeChange(jump, e, season, episode) {
+    const here = progressHere(e);
+    if (jump) {
+      if (season === jump.from.season && episode === jump.from.episode) return { jump: null }; // you went back
+      if (!watched(here, SETTLED_S)) return { jump: { ...jump, to: { season, episode } } };   // still hopping
+    }
+    if (!watched(here, WATCHED_S) || !isBigChange(e, season, episode)) return { jump: null };
+    return {
+      jump: { from: { season: e.season, episode: e.episode, progress: here, url: e.url }, to: { season, episode }, open: true },
+      announce: true,
+    };
+  }
+
+  function jumpText({ from, to }) {
+    const sameSeason = from.season === to.season;
+    const name = (season, episode) => (sameSeason ? `E${episode}` : `S${season} E${episode}`);
+    const n = to.episode - from.episode;
+    const p = from.progress;
+    const time = p && !p.done && p.time >= 15 ? ` · ${fmt(p.time)}` : "";
+    return {
+      title: !sameSeason ? `You changed to season ${to.season}` : n > 0 ? `You skipped ${n} episodes ahead` : `You went back ${-n} episodes`,
+      sub: `${name(from.season, from.episode)} → ${name(to.season, to.episode)}. By mistake?`,
+      back: `Back to ${name(from.season, p?.done ? from.episode + 1 : from.episode)}${time}`,
+      keep: `Keep ${name(to.season, to.episode)}`,
+    };
+  }
+
+  // the extension's own menu if the browser lets us open it, otherwise a card on the page
+  async function announce(id, jump, title) {
+    const fullscreen = !!(fill || document.fullscreenElement || window.fullScreen);
+    if (!fullscreen && onScreen() && document.hasFocus()) {
+      const asked = Date.now();
+      const opened = await api.runtime.sendMessage({ type: "youcinesave:openMenu" }).catch(() => false);
+      if (opened) {
+        await sleep(700);
+        const { menuOpenedAt } = await api.storage.local.get("menuOpenedAt");
+        if (menuOpenedAt >= asked) return;
+      }
+    }
+    jumpCard(id, jump, title);
+  }
+
+  let card = null; // { id, host, timer }
+  const JUMP_CARD_S = 8;
+
+  function closeJumpCard() {
+    if (!card) return;
+    clearInterval(card.timer);
+    card.host.remove();
+    card = null;
+  }
+
+  function jumpCard(id, jump, title) {
+    closeJumpCard();
+    const t = jumpText(jump);
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;right:24px;top:24px;z-index:2147483647;";
+    const root = host.attachShadow({ mode: "closed" });
+    root.innerHTML = `
+      <style>
+        .c{width:330px;background:#15161c;color:#eceef2;border:2px solid #f5a524;border-radius:14px;overflow:hidden;
+          box-shadow:0 16px 50px rgba(0,0,0,.65);font:13px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
+        .in{padding:12px 14px}
+        .name{color:#8b8f9c;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        .t{font-weight:700;font-size:15px;color:#f5a524;margin:2px 0}
+        .b{display:flex;gap:8px;margin-top:10px}
+        button{border:1px solid #333644;border-radius:8px;padding:8px 10px;cursor:pointer;background:#222430;color:#eceef2;
+          font:600 12px system-ui,-apple-system,Segoe UI,sans-serif}
+        button.back{flex:1;background:#f5a524;border-color:#f5a524;color:#111}
+        .n{margin-top:8px;color:#8b8f9c;font-size:11px}
+        .bar{height:4px;background:#f5a524;transform-origin:left;animation:r linear forwards}
+        @keyframes r{to{transform:scaleX(0)}}
+      </style>
+      <div class="c">
+        <div class="in">
+          <div class="name"></div><div class="t"></div><div class="s"></div>
+          <div class="b"><button class="back"></button><button class="keep"></button></div>
+          <div class="n"></div>
+        </div>
+        <div class="bar"></div>
+      </div>`;
+    const q = (s) => root.querySelector(s);
+    q(".bar").style.animationDuration = `${JUMP_CARD_S}s`;
+    q(".name").textContent = title;
+    q(".t").textContent = t.title;
+    q(".s").textContent = t.sub;
+    q(".back").textContent = t.back;
+    q(".keep").textContent = t.keep;
+    let left = JUMP_CARD_S;
+    const countdown = () => { q(".n").textContent = `Closes in ${left} s — you can still choose in the extension menu`; };
+    countdown();
+    q(".back").addEventListener("click", () => { closeJumpCard(); goBack(id).catch(LOG); });
+    q(".keep").addEventListener("click", () => { closeJumpCard(); keepJump(id).catch(LOG); });
+    // clicks on the card must not reach the player behind it
+    for (const type of ["click", "dblclick", "mousedown", "mouseup", "pointerdown", "pointerup"]) {
+      host.addEventListener(type, (ev) => ev.stopPropagation());
+    }
+    overlayParent().appendChild(host);
+    card = { id, host, timer: setInterval(() => (--left > 0 ? countdown() : closeJumpCard()), 1000) };
+    LOG("episode jump:", t.title);
+  }
+
+  async function keepJump(id) {
+    const { jumps = {} } = await api.storage.local.get("jumps");
+    if (!jumps[id]) return;
+    jumps[id].open = false; // answered; kept so that hopping right after doesn't ask again
+    await api.storage.local.set({ jumps });
+  }
+
+  // restore the old spot and go there: first on this page, with a fresh page only if that fails
+  async function goBack(id) {
+    switching = true; // nothing may be saved over the restored spot
+    const url = await api.runtime.sendMessage({ type: "youcinesave:revert", id }).catch(() => null);
+    if (!url) { switching = false; return; }
+    const base = url.replace(/#.*$/, "");
+    const e = (await getAll())[id];
+    const page = detect();
+    if (e && page?.id === id && page.season === e.season && siteReady()) {
+      const target = targetOf(e);
+      const oldSrc = videoWithSource()?.currentSrc || "";
+      const wasFullscreen = !!document.fullscreenElement;
+      const n = notice("Going back to where you stopped…");
+      n.update({ sub: spotOf(e, target) });
+      for (const x of document.querySelectorAll("video")) settled.delete(x);
+      try {
+        const loaded = await loadEpisode(target, oldSrc);
+        const result = loaded && (await tryPlay(loaded));
+        if (result?.started) {
+          keepScreenFilled(result.video, wasFullscreen);
+          forget(result.video);
+          switching = false;
+          hookVideos();
+          bindOwner(result.video);
+          await maybeSeek(result.video); // back to your minute
+          n.hide();
+          if ((await watchPlayback(oldSrc)) !== "stuck") return;
+        } else if (result?.refused) {
+          switching = false;
+          resumeButton(result.video, { ...e, episode: target, progress: e.progress?.done ? null : e.progress }, true);
+          return;
+        }
+      } finally {
+        n.hide();
+      }
+    }
+    if (!reloadAndResume(base)) switching = false;
+  }
+
+  // keep filling the screen, even if the site made a new player
+  function keepScreenFilled(v, wasFullscreen) {
+    if (fill && !fill.box.contains(v)) {
+      fill.box.classList.remove("ycs-fill");
+      fill.box = playerBox(v);
+      fill.box.classList.add("ycs-fill");
+    } else if (wasFullscreen && !document.fullscreenElement) {
+      enterFullscreen(v);
+    }
+  }
+
+  // answered from the menu: the card on the page goes away
+  api.storage.onChanged.addListener((c) => {
+    if (c.jumps && card && !c.jumps.newValue?.[card.id]?.open) closeJumpCard();
+  });
+
+  // ---------- next episode ----------
+  // N seconds before the end, select the next episode and play it. Off (0) until you set it in the
+  // popup, per series and season. storage: nextAt = { [title id]: { [season]: seconds } }
+  let nextAt = {};
+  const lastTime = new WeakMap();
+  const jumped = new WeakSet(); // once per episode
+
+  api.storage.local.get("nextAt").then((d) => { nextAt = d.nextAt || {}; });
+  api.storage.onChanged.addListener((c) => { if (c.nextAt) nextAt = c.nextAt.newValue || {}; });
+
+  const nextSeconds = (id, season) => nextAt[id]?.[season] || 0;
+
+  // the <video> is about to be treated as a new one
+  function forget(v) {
+    for (const set of [resumedVideos, settled, owners, jumped, lastTime]) set.delete(v);
+  }
+
+  // Only when normal playback crosses the mark: if you seek into the end yourself, you stay.
+  function checkNext(v) {
+    const t = v.currentTime, before = lastTime.get(v);
+    lastTime.set(v, t);
+    if (before === undefined || t < before || t - before > 2) return; // a seek
+    if (switching || v.paused || jumped.has(v) || !settled.has(v) || !longVideo(v)) return;
+    const o = owners.get(v);
+    if (!o || o.info.type !== "series") return;
+    const secs = nextSeconds(o.id, o.info.season);
+    if (!secs || v.duration - t > secs || v.duration - before <= secs) return;
+    jumped.add(v);
+    goNext(v, o).catch(LOG);
+  }
+
+  async function goNext(v, o) {
+    const scope = () => infoEl() || document.body;
+    const page = detect();
+    // browsing another title or season while it plays: those buttons aren't this video's
+    if (!page || page.id !== o.id || page.season !== o.info.season) return;
+    const next = o.episode + 1;
+    const button = episodeButton(scope(), next);
+    if (!button) { pill(`Last episode of season ${page.season}`, v, 4000); return; }
+
+    const oldSrc = v.currentSrc;
+    const wasFullscreen = !!document.fullscreenElement;
+    switching = true;
+    let done = false;
+    try {
+      // this episode is finished, whatever happens next
+      const all = await getAll();
+      const e = all[o.id];
+      if (e) {
+        e.progress = { season: page.season, episode: o.episode, time: Math.floor(v.currentTime), duration: Math.floor(v.duration), done: true };
+        Object.assign(e, { season: page.season, episode: o.episode, updatedAt: Date.now() });
+        await api.storage.local.set({ series: all });
+      }
+      settled.delete(v); // its time must not be saved under the next episode
+      pill(`Next: episode ${next}`, v, 3000);
+      let nv = await loadEpisode(next, oldSrc);
+      if (!nv) { reloadAndResume(); return; } // the saved spot says "finished", so it opens the next one
+      if (nv.paused) {
+        const result = await tryPlay(nv);
+        nv = result.video;
+        if (!result.started) {
+          if (!result.refused && reloadAndResume()) return;
+          resumeButton(nv, { type: "series", episode: next }, result.refused);
+          return;
+        }
+      }
+      keepScreenFilled(nv, wasFullscreen);
+      forget(nv);
+      done = true;
+    } finally {
+      switching = false;
+      if (done) {
+        hookVideos();
+        const nv = videoWithSource(oldSrc);
+        if (nv) {
+          bindOwner(nv);
+          maybeSeek(nv).catch(LOG);
+          watchPlayback(oldSrc).then((r) => { if (r === "stuck") reloadAndResume(); });
+        }
+      } else if (v.ended && fill) exitFill();
+    }
   }
 
   // ---------- subtitles auto-off ----------
@@ -465,62 +818,323 @@
   });
   window.addEventListener("pagehide", () => { const v = mainVideo(); if (v) saveProgress("closing", v).catch(LOG); });
 
+  // ---------- lock the site's buttons while resuming ----------
+  // The link always opens on episode 1, so a click on Play while the extension is still working
+  // starts the wrong episode. While it works, YOUR clicks on Play, episodes, season and the player
+  // are ignored (the extension's own clicks aren't "trusted" events, so they pass).
+  // Only when the browser lets videos start by themselves; any failure unlocks right away.
+  const LOCK_MAX_MS = 25 * 1000; // whatever happens, the buttons come back after this
+  const SILENT_WAV = "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==";
+  let lock = null; // { poll, timer }
+  let allowedCheck = null;
+
+  const canAutoplay = () => (allowedCheck ||= initialAutoplay
+    ? Promise.resolve(initialAutoplay === "allowed")
+    // no way to ask (Chrome): try a silent clip with the sound on
+    : Promise.race([new Audio(SILENT_WAV).play().then(() => true), sleep(1500).then(() => false)]).catch(() => false));
+
+  function lockTargets() {
+    const els = [...document.querySelectorAll(".video-container")];
+    const info = document.querySelector(".movies-info");
+    if (info) {
+      const episodes = info.querySelector(".q-scrollarea, .eps");
+      const play = findPlayButton(info);
+      els.push(...info.querySelectorAll(".q-btn-dropdown, .dropdown"));
+      if (episodes) els.push(episodes);
+      if (play) els.push(play);
+    }
+    // the season list opens outside the info block
+    els.push(...[...document.querySelectorAll(".q-menu .q-item")].filter((el) => SEASON_RE.test(text(el))));
+    return els;
+  }
+
+  function lockControls() {
+    if (lock) return;
+    if (!document.getElementById("ycs-lock-css")) {
+      const st = document.createElement("style");
+      st.id = "ycs-lock-css";
+      st.textContent = `[data-ycs-wait]:not(.video-container){opacity:.4!important}
+        [data-ycs-wait],[data-ycs-wait] *{cursor:progress!important}`;
+      document.documentElement.appendChild(st);
+    }
+    const url = pageUrl();
+    const mark = () => {
+      if (pageUrl() !== url) return unlockControls(); // you went somewhere else
+      for (const el of lockTargets()) el.setAttribute("data-ycs-wait", "");
+    };
+    lock = { poll: setInterval(mark, 150), timer: setTimeout(unlockControls, LOCK_MAX_MS) };
+    mark();
+  }
+
+  function unlockControls() {
+    if (!lock) return;
+    clearInterval(lock.poll);
+    clearTimeout(lock.timer);
+    lock = null;
+    for (const el of document.querySelectorAll("[data-ycs-wait]")) el.removeAttribute("data-ycs-wait");
+  }
+
+  // keyboard too: the site's buttons also react to Enter and Space
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick", "keydown", "keyup"]) {
+    window.addEventListener(type, (ev) => {
+      if (!lock || !ev.isTrusted) return;
+      if (type.startsWith("key") && ev.key !== "Enter" && ev.key !== " ") return;
+      const targets = lockTargets();
+      if (!ev.composedPath().some((el) => targets.includes(el))) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+    }, true);
+  }
+
+  // ---------- opening an episode ----------
+  // While the site is still building the page its labels read "live.PLAY", "live.SEASON_1"…
+  // Clicks made then leave the player loading forever.
+  const siteReady = () => { const info = infoEl(); return !!info && !/\blive\.[A-Z]/.test(info.innerText); };
+
+  const videoWithSource = (otherThan) =>
+    [...document.querySelectorAll("video")].find((x) => x.currentSrc && x.currentSrc !== otherThan);
+
+  // Selects the episode and gets its video loading. oldSrc = the video on screen before, if any.
+  // Never clicks what is already done: a second click restarts the player's loading.
+  async function loadEpisode(episode, oldSrc) {
+    const scope = () => infoEl() || document.body;
+    let clicked = false;
+    if (episode && findEpisode(scope()) !== episode) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const button = episodeButton(scope(), episode);
+        if (!button) break;
+        button.scrollIntoView({ block: "nearest", inline: "center" });
+        button.click();
+        clicked = true;
+        if (await waitFor(() => findEpisode(scope()) === episode, 1500)) break;
+      }
+      await sleep(400); // let the site switch the video to this episode
+    }
+    // some players start loading on the episode click, others need Play
+    // (with no video before, a <video> that appeared means the player is already opening)
+    const opening = () => videoWithSource(oldSrc) || (!oldSrc && document.querySelector("video"));
+    const alreadyLoading = await waitFor(opening, clicked ? 500 : 100);
+    if (!alreadyLoading) {
+      const play = await waitFor(() => findPlayButton(scope()), 5000);
+      LOG("pressing the site's Play button", play);
+      play?.click();
+    }
+    return waitFor(() => videoWithSource(oldSrc), 15000);
+  }
+
+  // After the start: "ok" = time is running, "stuck" = error or loading forever,
+  // "left" = you paused it or went elsewhere.
+  async function watchPlayback(oldSrc) {
+    const url = pageUrl();
+    const hardEnd = Date.now() + 45000;
+    let end = Date.now() + 15000, video = null, last = 0, ran = 0, loaded = 0, pausedFor = 0;
+    while (Date.now() < Math.min(end, hardEnd)) {
+      await sleep(500);
+      if (pageUrl() !== url) return "left";
+      const v = videoWithSource(oldSrc);
+      if (!v) continue; // being replaced
+      if (v.error) return "stuck";
+      if (v.paused) { if ((pausedFor += 500) >= 4000) return "left"; continue; }
+      pausedFor = 0;
+      const now = v.currentTime;
+      if (v === video && now > last && now - last < 2 && (ran += now - last) >= 1) return "ok";
+      video = v;
+      last = now;
+      const buffered = v.buffered?.length ? v.buffered.end(v.buffered.length - 1) : 0;
+      if (buffered > loaded + 0.5) { loaded = buffered; end = Date.now() + 15000; } // still downloading
+    }
+    return "stuck";
+  }
+
+  // Last resort: open the page afresh and resume there. Once per page, never a reload loop.
+  function reloadAndResume(url = pageUrl()) {
+    const last = JSON.parse(sessionStorage.getItem("ycs-retry") || "null");
+    if (last && last.url === url && Date.now() - last.at < 90000) return false;
+    sessionStorage.setItem("ycs-retry", JSON.stringify({ url, at: Date.now() }));
+    LOG("didn't work in place, reloading the page");
+    reloading = true; // the dying video must not overwrite the saved spot
+    unlockControls();
+    exitFill();
+    for (const v of document.querySelectorAll("video")) v.pause();
+    if (url === pageUrl()) {
+      history.replaceState(history.state, "", url + RESUME_HASH);
+      location.reload();
+    } else {
+      location.href = url + RESUME_HASH;
+    }
+    return true;
+  }
+
   // ---------- resume from the popup ----------
   // popup opens the page with #ycs-resume: select the saved episode, press Play
   let autoResumeDone = false;
+  let pageTimer = null;
+
+  let resumeNotice = null;
+  const LOCKED_TEXT = "Play and episode buttons are locked for a moment";
+
+  // finished that episode? go to the next one
+  const targetOf = (e) => e.type === "series" && e.episode
+    ? (e.progress && e.progress.done && e.progress.episode === e.episode ? e.episode + 1 : e.episode)
+    : null;
+
+  const spotOf = (e, episode) => {
+    if (!e) return "";
+    const p = e.progress;
+    const time = p && !p.done && p.time >= 15 && (!episode || episode === p.episode) ? ` · ${fmt(p.time)}` : "";
+    return (e.type === "series" ? `Season ${e.season} · Episode ${episode || e.episode}` : e.name) + time;
+  };
+
+  // as soon as the page opens: say what's happening, lock, and don't wait forever for a title
+  function guardResume() {
+    if (location.hash !== RESUME_HASH) return;
+    allowedCheck = null;
+    const url = pageUrl();
+    resumeNotice?.hide();
+    const n = (resumeNotice = notice("Going back to where you stopped…"));
+    canAutoplay().then((ok) => { if (ok) { lockControls(); n.update({ extra: LOCKED_TEXT }); } });
+    getAll().then((all) => {
+      const e = Object.values(all).find((s) => s.url === url);
+      if (e) n.update({ sub: spotOf(e, targetOf(e)) });
+    });
+    // run() normally waits for the page to stop changing; here look for the title right away
+    (async () => {
+      const end = Date.now() + 15000;
+      while (location.hash === RESUME_HASH && pageUrl() === url && Date.now() < end) {
+        await run();
+        await sleep(150);
+      }
+    })().catch(LOG);
+    clearTimeout(pageTimer);
+    pageTimer = setTimeout(async () => {
+      if (autoResumeDone) return;
+      n.hide();
+      unlockControls();
+    }, 15000);
+  }
+
   async function maybeAutoResume() {
     if (autoResumeDone || location.hash !== RESUME_HASH || !state) return;
     autoResumeDone = true;
-    history.replaceState(history.state, "", pageUrl());
     const e = (await getAll())[state.info.id];
-    if (!e) return;
-    // finished that episode? go to the next one
-    const target = e.type === "series" && e.episode
-      ? (e.progress && e.progress.done && e.progress.episode === e.episode ? e.episode + 1 : e.episode)
-      : null;
-    const p = e.progress;
-    const hideNotice = notice(
-      "Sit back — starting by itself",
-      (target ? `Episode ${target}` : e.name) + (p && !p.done && p.time >= 15 && (!target || target === p.episode) ? ` · ${fmt(p.time)}` : "")
-    );
+    if (!e) { autoResumeDone = false; return; } // page still loading (a series can look like a movie at first)
+    clearTimeout(pageTimer);
+    const url = pageUrl();
+    history.replaceState(history.state, "", url);
+    const target = targetOf(e);
+    const spot = spotOf(e, target);
+    const allowed = await canAutoplay();
+    if (allowed) lockControls();
+    const n = resumeNotice || (resumeNotice = notice("Going back to where you stopped…"));
+    n.update({ sub: spot, extra: allowed ? LOCKED_TEXT : "" });
+    const hideNotice = n.hide;
+    // something went wrong: give the buttons back first, then say why and what to do
+    const stop = (why, todo) => { hideNotice(); unlockControls(); warn(why, todo, spot); };
+    const gone = () => pageUrl() !== url;
+    const scope = () => infoEl() || document.body;
+    const byHand = "Pick it yourself: it jumps to your minute when it plays.";
     try {
-      await sleep(800);
-      const scope = infoEl() || document.body;
+      await waitFor(siteReady, 8000);
+      if (gone()) return;
       if (target) {
-        const btn = episodeButton(scope, target);
-        if (btn) { btn.scrollIntoView({ block: "nearest", inline: "center" }); btn.click(); await sleep(1500); }
-        else toast(() => "Pick the episode", { ...e, _sub: `Episode ${target} isn't on screen — select it` });
+        await waitFor(() => detect()?.season === e.season, 1500);
+        const season = detect()?.season;
+        if (season && season !== e.season) {
+          return stop(`You stopped on season ${e.season}, but this page opened season ${season}.`,
+            `Choose season ${e.season}, episode ${target}. It jumps to your minute when it plays.`);
+        }
+        const btn = await waitFor(() => episodeButton(scope(), target), 6000);
+        if (gone()) return;
+        if (!btn) {
+          const total = findTotalEpisodes(scope());
+          return total && target > total
+            ? stop(`You finished the last episode of season ${e.season}.`, "Choose the next season.")
+            : stop(`Episode ${target} didn't show up on the page.`, byHand);
+        }
       }
-      if (!playingVideo()) {
-        const play = findPlayButton(scope);
-        LOG("pressing the site's Play button", play);
-        if (play) play.click();
-      }
-      // wait for the player, then start it. maybeSeek() jumps to the time as soon as it plays.
-      const v = await waitFor(() => mainVideo() || document.querySelector(".video-container video, video"), 20000);
-      if (!v) { LOG("no player appeared"); return; }
-      await sleep(500);
+      // maybeSeek() jumps to the time as soon as it plays
+      let v = (await loadEpisode(target, "")) || document.querySelector("video");
+      if (gone()) return;
+      const selected = target && findEpisode(scope());
+      if (selected && selected !== target) return stop(`Couldn't switch to episode ${target}.`, byHand);
+      if (!v) { reloadAndResume(); return; }
       if (v.paused) {
-        try {
-          await v.play();
-        } catch (err) {
+        const result = await tryPlay(v);
+        v = result.video;
+        if (gone()) return;
+        if (!result.started) {
+          const noPermission = result.refused || !allowed;
+          LOG("didn't start by itself", noPermission ? "(not allowed to)" : "");
+          // not a permission problem: try once with a fresh page
+          if (!noPermission && reloadAndResume()) return;
           // Firefox blocks videos with sound that start without a click from you:
-          // show one big button on the video — clicking it counts as your click.
-          LOG("autoplay blocked, showing the resume button", err && err.name);
+          // one big button on the video — clicking it counts as your click.
           hideNotice();
-          resumeButton(v, e);
+          unlockControls();
+          resumeButton(v, { ...e, episode: target, progress: e.progress?.done ? null : e.progress }, noPermission);
           return;
         }
-        // play() "worked" but the player stayed paused (some players do this): offer the button too
-        await sleep(2500);
-        if (v.paused) { hideNotice(); resumeButton(v, e); return; }
       }
       hideNotice();
       await maybeSeek(v); // in case it started before we were listening
+      unlockControls();
       enterFullscreen(v);
+      if ((await watchPlayback("")) === "stuck") reloadAndResume();
     } finally {
       hideNotice();
+      unlockControls();
     }
+  }
+
+  // Starts the video. "started" = it stayed unpaused for a moment. "refused" = the browser doesn't
+  // allow it. Other errors (the player swapping its source) just mean: ask again.
+  async function tryPlay(video) {
+    let v = video, refused = false, played = false, since = null, asked = 0;
+    const end = Date.now() + 10000;
+    while (Date.now() < end && !refused) {
+      if (!v.isConnected) v = videoWithSource() || v;
+      if (v.paused && Date.now() - asked >= 1500) {
+        asked = Date.now();
+        v.play().then(() => { played = true; }, (err) => { if (err.name === "NotAllowedError") refused = true; });
+      }
+      await sleep(100);
+      since = v.paused ? null : since ?? Date.now();
+      // (never asked = it was already playing by itself)
+      if ((played || !asked) && since && Date.now() - since >= 600) return { started: true, video: v };
+    }
+    return { started: !refused && !v.paused, refused, video: v };
+  }
+
+  // "couldn't do it all": why, what to do, and where you were (bottom-right, closable)
+  function warn(why, todo, spot) {
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;right:20px;bottom:20px;z-index:2147483647;";
+    const root = host.attachShadow({ mode: "closed" });
+    root.innerHTML = `
+      <style>
+        .w{position:relative;width:320px;background:#15161c;color:#eceef2;border:1px solid #f5a524;
+          border-radius:12px;padding:12px 34px 12px 14px;box-shadow:0 10px 30px rgba(0,0,0,.5);
+          font:13px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
+        .k{color:#f5a524;font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px}
+        .y{font-weight:600;margin-bottom:4px}
+        .s{color:#8b8f9c;margin-top:6px;font-size:12px}
+        button{position:absolute;top:6px;right:6px;width:24px;height:24px;border:0;border-radius:6px;
+          background:none;color:#8b8f9c;font-size:16px;cursor:pointer}
+      </style>
+      <div class="w">
+        <div class="k">YouCine Save couldn't finish by itself</div>
+        <div class="y"></div><div class="t"></div><div class="s"></div>
+        <button title="Close">×</button>
+      </div>`;
+    root.querySelector(".y").textContent = why;
+    root.querySelector(".t").textContent = todo;
+    root.querySelector(".s").textContent = spot ? `You were at: ${spot}` : "";
+    const close = () => host.remove();
+    root.querySelector("button").addEventListener("click", close);
+    overlayParent().appendChild(host);
+    setTimeout(close, 30000);
+    LOG("couldn't finish:", why);
+    return close;
   }
 
   // ---------- fullscreen ----------
@@ -635,7 +1249,7 @@
   document.addEventListener("pause", () => { clearTimeout(cursorTimer); document.documentElement.classList.remove("ycs-nocursor"); }, true);
 
   // ---------- "starting by itself" notice (center of the page) ----------
-  function notice(title, sub) {
+  function notice(title) {
     const host = document.createElement("div");
     host.style.cssText = "position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2147483647;";
     const root = host.attachShadow({ mode: "closed" });
@@ -649,14 +1263,18 @@
         @keyframes r{to{transform:rotate(360deg)}}
         b{display:block;font-size:14px;font-weight:600}
         span{color:#8b8f9c}
+        small{display:block;margin-top:4px;color:#f5a524;font-size:11px}
       </style>
-      <div class="n"><div class="sp"></div><div><b></b><span></span></div></div>`;
+      <div class="n"><div class="sp"></div><div><b></b><span></span><small></small></div></div>`;
     root.querySelector("b").textContent = title;
-    root.querySelector("span").textContent = sub;
     overlayParent().appendChild(host);
     const hide = () => host.remove();
+    const update = ({ sub, extra }) => {
+      if (sub !== undefined) root.querySelector("span").textContent = sub;
+      if (extra !== undefined) root.querySelector("small").textContent = extra;
+    };
     setTimeout(hide, 30000);
-    return hide;
+    return { hide, update };
   }
 
   // The site's main Play button ("Reproduzir"). NOT the episode buttons — the selected
@@ -673,7 +1291,7 @@
     while (Date.now() < end) {
       const r = fn();
       if (r) return r;
-      await sleep(250);
+      await sleep(100);
     }
     return null;
   }
@@ -702,7 +1320,7 @@
     const t = setInterval(() => (host.isConnected ? place() : clearInterval(t)), 200);
   }
 
-  function resumeButton(v, e) {
+  function resumeButton(v, e, noPermission) {
     const p = e.progress;
     const host = document.createElement("div");
     host.style.cssText = "position:fixed;z-index:2147483647;";
@@ -715,12 +1333,28 @@
           box-shadow:0 10px 40px rgba(0,0,0,.55)}
         button:hover{filter:brightness(1.08)}
         svg{width:18px;height:18px}
+        :host{display:flex;flex-direction:column;align-items:center;gap:10px}
+        .tip{background:rgba(21,22,28,.94);color:#eceef2;border-radius:10px;padding:8px 14px;text-align:center;
+          font:12px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;width:max-content;max-width:320px}
+        .tip button{display:inline;background:none;color:#8b8f9c;padding:0;box-shadow:none;border-radius:0;
+          font:inherit;text-decoration:underline;margin-left:6px}
+        .tip[hidden]{display:none}
       </style>
-      <button><svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" fill="currentColor"/></svg><span></span></button>`;
+      <button class="go"><svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" fill="currentColor"/></svg><span></span></button>
+      <div class="tip" hidden>No click next time: 🔒 by the address → Autoplay → Allow Audio and Video<button>Don't show again</button></div>`;
+    // only Firefox has that setting; hidden for good once dismissed (the menu still shows the status)
+    if (noPermission && initialAutoplay) {
+      api.storage.local.get("autoplayTipDismissed").then((d) => { root.querySelector(".tip").hidden = !!d.autoplayTipDismissed; });
+      root.querySelector(".tip button").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        root.querySelector(".tip").hidden = true;
+        api.storage.local.set({ autoplayTipDismissed: true });
+      });
+    }
     const at = p && !p.done && p.time >= 15 ? ` at ${fmt(p.time)}` : "";
     root.querySelector("span").textContent =
       (e.type === "series" ? `Resume E${e.episode}` : "Resume") + at;
-    root.querySelector("button").addEventListener("click", () => {
+    root.querySelector(".go").addEventListener("click", () => {
       host.remove();
       v.play().catch((err) => LOG("play failed", err));
       enterFullscreen(v, true); // a real click: true fullscreen is allowed here
@@ -733,7 +1367,7 @@
 
   // ---------- toast ----------
   // with a video: shown at the top-center of the video; otherwise bottom-right of the page
-  function toast(labelFn, s, video) {
+  function toast(labelFn, s, video, totalMs = 3800) {
     const host = document.createElement("div");
     host.style.cssText = "position:fixed;right:20px;bottom:20px;z-index:2147483647;";
     const root = host.attachShadow({ mode: "closed" });
@@ -765,7 +1399,7 @@
     if (video) pinToVideo(host, video, "top");
     const el = root.querySelector(".t");
     requestAnimationFrame(() => el.classList.add("on"));
-    setTimeout(() => { el.classList.remove("on"); setTimeout(() => host.remove(), 300); }, 3500);
+    setTimeout(() => { el.classList.remove("on"); setTimeout(() => host.remove(), 300); }, totalMs - 300);
   }
 
   // ---------- one-time migration of entries saved by older versions ----------
@@ -794,7 +1428,8 @@
   new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
   window.addEventListener("load", schedule);
   window.addEventListener("popstate", schedule);
-  window.addEventListener("hashchange", () => { autoResumeDone = false; maybeAutoResume(); });
+  window.addEventListener("hashchange", () => { autoResumeDone = false; guardResume(); maybeAutoResume(); });
+  guardResume();
   migrate().catch((e) => LOG("migration error", e)).finally(schedule);
 
   // removed in the popup while this tab is open: don't re-add it on this visit
@@ -815,6 +1450,12 @@
         info: state.info, saved: state.saved, dismissed: state.dismissed,
         remainingMs: Math.max(0, DWELL_MS - state.dwell),
       });
+      return;
+    }
+    if (msg.type === "youcinesave:goBack") {
+      const mine = state?.info.id === msg.id || owners.get(mainVideo())?.id === msg.id;
+      sendResponse(!!mine);
+      if (mine) goBack(msg.id).catch(LOG);
       return;
     }
     if (msg.type === "youcinesave:saveNow") {

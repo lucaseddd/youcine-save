@@ -9,9 +9,12 @@
 * { box-sizing: border-box; }
 body {
   margin: 0; width: 360px; max-height: 580px;
+  /* column layout: header and footer keep their size, only the list scrolls */
+  display: flex; flex-direction: column; overflow: hidden;
   background: var(--bg); color: var(--text);
   font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
+body > * { flex: none; }
 .muted { color: var(--muted); }
 [hidden] { display: none !important; }
 
@@ -35,6 +38,18 @@ header {
 .cc:hover { background: var(--line); opacity: 1; }
 .cc.off:hover { opacity: .6; }
 
+/* skipped or went back several episodes */
+.jump { margin: 12px 12px 0; padding: 10px 12px; border: 2px solid var(--accent); border-radius: 10px; background: var(--card); }
+.jump b { display: block; color: var(--accent); }
+.jump-name { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jump-sub { font-size: 12px; }
+.jump-buttons { display: flex; gap: 8px; margin-top: 8px; }
+.jump button {
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; cursor: pointer;
+  background: var(--bg); color: var(--text); font: 600 11px system-ui, sans-serif;
+}
+.jump button.back { flex: 1; background: var(--accent); border-color: var(--accent); color: #111; }
+
 /* current tab status */
 .current {
   margin: 12px 12px 0; padding: 8px 10px; border-radius: 8px;
@@ -51,8 +66,10 @@ header {
 .save-now:hover { filter: brightness(1.1); }
 
 /* list */
-main { padding: 12px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; max-height: 440px; }
-.item { position: relative; border-radius: 10px; cursor: pointer; overflow: hidden; }
+body > main { flex: 0 1 auto; min-height: 0; }
+main { padding: 12px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+/* flex-shrink: 0, otherwise a long list squashes the cards instead of scrolling */
+.item { position: relative; flex-shrink: 0; border-radius: 10px; cursor: pointer; overflow: hidden; }
 .item:hover, .item.editing { background: var(--card); }
 .row { position: relative; display: flex; gap: 12px; align-items: center; padding: 8px; }
 .cover {
@@ -80,6 +97,8 @@ main { padding: 12px; display: flex; flex-direction: column; gap: 4px; overflow-
 .item:hover .icon, .item.editing .icon { opacity: 1; }
 .icon:hover { background: var(--line); color: var(--text); }
 .del:hover { color: #ff6b6b; }
+/* while editing there's no remove button (it reads as "close"); hidden, so nothing moves under the mouse */
+.item.editing .del { visibility: hidden; }
 
 /* first item: big card with the banner */
 .hero { border: 1px solid var(--line); margin-bottom: 6px; background: var(--card); }
@@ -116,6 +135,21 @@ main { padding: 12px; display: flex; flex-direction: column; gap: 4px; overflow-
 }
 .field input::-webkit-inner-spin-button { -webkit-appearance: none; }
 .field input:focus { outline: none; border-color: var(--accent); }
+
+/* opening skip and next episode (below season / episode) */
+.times { flex-direction: column; align-items: flex-start; gap: 6px; }
+.times .field span { margin-right: 0; }
+.times .time-name { width: 78px; }
+.times-season { min-width: 18px; text-align: center; color: var(--text); }
+.times-note { font-size: 11px; }
+
+/* skip-opening key */
+.keyrow { padding: 8px 16px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+.keyrow button {
+  min-width: 24px; margin: 0 2px; padding: 2px 7px; border-radius: 5px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--card); color: var(--text); font: 600 11px system-ui, sans-serif;
+}
+.keyrow button:hover, .keyrow button:focus { border-color: var(--accent); color: var(--accent); outline: none; }
 
 /* autoplay status */
 .ap { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); }

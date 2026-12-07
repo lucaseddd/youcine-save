@@ -20,6 +20,8 @@
     </div>
   </header>
 
+  <section id="jumps"></section>
+
   <section id="current" class="current" hidden></section>
 
   <main id="list"></main>
@@ -28,6 +30,8 @@
     <p>Nothing saved yet.</p>
     <p class="muted">Open a movie or series page and it shows up here automatically.</p>
   </div>
+
+  <div class="keyrow">Skip opening: press <button id="skipkey" title="Click to change the key">S</button> while watching</div>
 
   <footer id="autoplay" hidden></footer>
 
@@ -61,6 +65,29 @@
           <input type="number" min="1" data-f="episode">
           <button class="step" data-f="episode" data-d="1">+</button>
         </div>
+      </div>
+      <div class="editor times" hidden>
+        <div class="field">
+          <span>Times for season</span>
+          <button class="step" data-d="-1">−</button>
+          <b class="times-season"></b>
+          <button class="step" data-d="1">+</button>
+        </div>
+        <div class="field time" data-k="intro">
+          <span class="time-name">Skip opening</span>
+          <input type="number" min="0" data-u="m" aria-label="Opening minutes">
+          <span>min</span>
+          <input type="number" min="0" data-u="s" aria-label="Opening seconds">
+          <span>s</span>
+        </div>
+        <div class="field time" data-k="nextAt">
+          <span class="time-name">Next episode</span>
+          <input type="number" min="0" data-u="m" aria-label="Next episode minutes">
+          <span>min</span>
+          <input type="number" min="0" data-u="s" aria-label="Next episode seconds">
+          <span>s before end</span>
+        </div>
+        <div class="times-note muted"></div>
       </div>
     </article>
   </template>

@@ -38,9 +38,35 @@ async function handle(msg, sender) {
   return true;
 }
 
+// "went back / skipped by mistake": put the old spot back, answer with the page to open
+async function revert(id) {
+  const { series = {}, jumps = {} } = await api.storage.local.get(["series", "jumps"]);
+  const entry = series[id];
+  const jump = jumps[id];
+  if (!entry || !jump) return null;
+  Object.assign(entry, jump.from, { updatedAt: Date.now() });
+  delete jumps[id];
+  await api.storage.local.set({ series, jumps });
+  return entry.url;
+}
+
+// opens the extension's menu without a click, where the browser allows it
+async function openMenu() {
+  try {
+    await (api.action || api.browserAction).openPopup();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // sendResponse + "return true" works in both Chrome and Firefox
 api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || msg.type !== "youcinesave:windowFullscreen" || !sender.tab) return;
-  handle(msg, sender).then(sendResponse, (e) => { console.warn("[YouCine Save]", e); sendResponse(false); });
+  let job = null;
+  if (msg?.type === "youcinesave:windowFullscreen" && sender.tab) job = () => handle(msg, sender);
+  else if (msg?.type === "youcinesave:revert") job = () => revert(msg.id);
+  else if (msg?.type === "youcinesave:openMenu") job = openMenu;
+  if (!job) return;
+  job().then(sendResponse, (e) => { console.warn("[YouCine Save]", e); sendResponse(false); });
   return true;
 });
