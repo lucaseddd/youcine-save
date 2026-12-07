@@ -1,95 +1,24 @@
-<p align="center">
-  <img src="docs/img/icon.png" width="96" alt="YouCine Save">
-</p>
+<img src="docs/img/hero.png" alt="YouCine Save: continue where you left off. The extension menu lists saved series and movies with season, episode and minute.">
 
 <h1 align="center">YouCine Save</h1>
 
 <p align="center">
-  <b>Continue where you left off on the YouCine web player.</b><br>
-  A <b>Chrome</b> and <b>Firefox</b> extension that saves the series, season, episode and minute you were watching, and takes you back there in one click.
+  <a href="https://addons.mozilla.org/firefox/addon/youcinesave/"><b>Get it for Firefox</b></a> ·
+  <a href="../../releases/latest/download/youcine-save-chrome.zip"><b>Download for Chrome</b></a> ·
+  <a href="#how-to-install">How to install</a>
 </p>
 
-<p align="center">
-  <a href="https://addons.mozilla.org/firefox/addon/youcinesave/"><b>🦊 Get it for Firefox</b></a> ·
-  <a href="../../releases/latest/download/youcine-save-chrome.zip"><b>⬇ Download for Chrome</b></a> ·
-  <a href="#-how-to-install">How to install</a>
-</p>
+The YouCine app remembers where you stopped. The website doesn't: close the tab and you have to find the series, the season, the episode and the minute again. This extension does that for you.
 
----
+**Works only on the YouCine web player**, with a YouCine subscription and your account logged in. It is an independent, fan-made project, **not official and not affiliated with YouCine**.
 
-<img src="docs/img/youcine.png" width="40" align="left" alt="YouCine">
+<img src="docs/img/resume.png" alt="Pick a title in the menu, the extension opens the page and presses play, and you are back at the same minute.">
 
-**Works only on YouCine, in the web version.** You need to be a **YouCine subscriber** and be logged in to your account.
-This is an independent, fan-made extension. **It is not official and is not affiliated with YouCine.**
+<img src="docs/img/watching.png" alt="While watching: skip the opening with one key, go to the next episode automatically, and undo an accidental episode jump.">
 
-<br clear="left">
+The images use made-up titles and covers.
 
-## 🤔 What it is for
-
-The YouCine app remembers where you stopped. The **website** doesn't: close the tab and it's gone. You have to find the series again, remember the season and episode, and look for the minute on the seek bar.
-
-**YouCine Save** fixes that:
-
-| Without the extension | With the extension |
-|---|---|
-| "Which episode was I on?" | The list says **Season 2 · Episode 5** |
-| Dragging the seek bar to find the minute | Goes straight back to **23:14** |
-| Click the series, the episode, play, fullscreen... | **One click**: opens it, picks the episode, plays and goes fullscreen |
-| Subtitles turn themselves on every time | Turned off automatically (if you want) |
-
-## 📸 What it looks like
-
-<table>
-<tr>
-<td width="50%" valign="top">
-
-**Your "continue watching" list**<br>
-Click the extension icon. The most recent title is highlighted with its banner, season, episode and a bar showing how much you watched.
-
-</td>
-<td width="50%"><img src="docs/img/popup.png" alt="List of saved series and movies, with season, episode and minute"></td>
-</tr>
-<tr>
-<td valign="top">
-
-**Saves by itself**<br>
-Stayed 20 seconds on the page of a series or movie? It goes on the list. While the video plays, the minute is saved every 15 seconds.
-
-</td>
-<td><img src="docs/img/saved.png" alt="Series saved notice in the corner of the page"></td>
-</tr>
-<tr>
-<td valign="top">
-
-**One click to continue**<br>
-Click the title in the list. Nothing else to do: the page opens, the right episode is picked and the video starts.
-
-</td>
-<td><img src="docs/img/starting.png" alt="Notice shown while the video opens by itself"></td>
-</tr>
-<tr>
-<td valign="top">
-
-**At the right minute, in fullscreen**<br>
-The video resumes 3 seconds before where you stopped, so you don't miss the line. `Esc` leaves fullscreen.
-
-</td>
-<td><img src="docs/img/resumed-fullscreen.png" alt="Fullscreen video with the notice Resumed from 23:14"></td>
-</tr>
-<tr>
-<td valign="top">
-
-**If the browser blocks autoplay**<br>
-A button shows up in the middle of the video. One click and it plays from the saved spot. To never see it again, check [Autoplay](#-autoplay).
-
-</td>
-<td><img src="docs/img/resume-button.png" alt="Resume E5 at 23:14 button in the middle of the video"></td>
-</tr>
-</table>
-
-> The screenshots use made-up titles and covers, for demonstration only.
-
-## ✨ Features
+## Features
 
 - **Saves series, anime and movies** you actually opened. Home page banners and recommendations are ignored.
 - **Season, episode and minute** for every title.
@@ -105,7 +34,7 @@ A button shows up in the middle of the video. One click and it plays from the sa
 - **Remove** a title with ×.
 - Several tabs open at the same time don't get mixed up.
 
-## 📥 How to install
+## How to install
 
 ### Firefox (142 or newer)
 
@@ -117,7 +46,7 @@ Install it from **[Firefox Add-ons](https://addons.mozilla.org/firefox/addon/you
 2. Open `chrome://extensions` (on Edge: `edge://extensions`).
 3. Turn on **Developer mode**, in the top-right corner.
 4. Click **Load unpacked** and pick the folder you extracted.
-5. Pin the icon: click the puzzle piece 🧩 → 📌 next to *YouCine Save*.
+5. Pin the icon: click the puzzle piece, then the pin next to *YouCine Save*.
 
 The extension stays installed after you close the browser. **Don't delete the extracted folder.**
 
@@ -125,21 +54,21 @@ The extension stays installed after you close the browser. **Don't delete the ex
 
 Open YouCine and press **F5** on tabs that were already open.
 
-## ▶ Autoplay
+## Autoplay
 
 Browsers block videos with sound that start by themselves. To make resume 100% automatic, allow it for YouCine only:
 
-- **Firefox:** on the YouCine site, click 🔒 left of the address → **Autoplay** → **Allow Audio and Video**.
-  The extension menu shows 🟢 *Autoplay on* when it's allowed.
-- **Chrome:** has no such setting. Chrome usually allows it by itself on sites you use a lot. If it blocks, the **▶ Resume** button appears: one click and you're set.
+- **Firefox:** on the YouCine site, click the lock icon left of the address → **Autoplay** → **Allow Audio and Video**.
+  The extension menu shows a green *Autoplay on* when it's allowed.
+- **Chrome:** has no such setting. Chrome usually allows it by itself on sites you use a lot. If it blocks, the **Resume** button appears: one click and you're set.
 
-## 🔒 Privacy
+## Privacy
 
 - Everything is **stored only in your browser**. Nothing is sent to any server, not even to the author.
 - No ads, no tracking, no account.
 - The browser warns that the extension can "read data on all websites". It needs that to work on YouCine's domain, but it only does something on YouCine title pages. The code is open: it's all in [`extensao/`](extensao).
 
-## ❓ Common questions
+## Common questions
 
 **Nothing showed up in the list.**
 It only saves after **20 seconds in a row** with the title page on screen, or as soon as the video starts playing. If the tab was open before you installed the extension, press F5.
@@ -153,7 +82,7 @@ No. It's for desktop browsers. On phones, the YouCine app already saves your pro
 **Does it work on other sites?**
 No. It was made for the structure of YouCine pages.
 
-## 🛠 For developers
+## For developers
 
 ```
 extensao/                 extension code (the same for both browsers)
